@@ -1,0 +1,213 @@
+# Docker Compose file version.
+# 3.8 is stable and works well with modern Docker Desktop (Windows / Mac / Linux).
+version: "3.8"
+
+# 'services' defines all containers that will run.
+# Here, each service = one Kafka broker (server).
+services:
+  # =========================
+  # Kafka Broker 1
+  # =========================
+  # So, Kafka server/broker will be our first service. We will name this service as kafka-1. 
+  # This is our first Kafka server. We will create 3 brokers/(kafka servers) here in this docker-compose file, so I am naming each of the broker as kafka-1, kafka-2 and kafka-3
+  # Service name "kafka-1" also becomes:
+  # 1️⃣ Container name inside Docker
+  # 2️⃣ Internal hostname used by other containers
+  kafka-1:
+    # Kafka Docker image provided by Confluent
+    # It contains Apache Kafka + required dependencies
+    image: confluentinc/cp-kafka:latest
+
+    # Explicit container name (nice for debugging & logs)
+    container_name: kafka-1
+
+    # Ports mapping:
+    # <host_port>:<container_port>
+    # 9092 on your Windows machine → forwarded to 9092 inside container
+    # This allows Kafka clients running on your machine (outside Docker)
+    # to connect to this Kafka broker
+    ports:
+      - "9092:9092"
+
+    # Environment variables passed to Kafka at startup
+    environment:
+      # =========================
+      # KRaft Mode (Kafka without Zookeeper)
+      # =========================
+      # Each kafka broker or each kafka server in a kafka cluster must share the same CLUSTER_ID if they are part of same cluster
+      # CLUSTER_ID uniquely identifies this Kafka cluster
+      # ALL brokers must use the SAME cluster id
+      # To generate random uuid run: docker run --rm confluentinc/cp-kafka:latest kafka-storage random-uuid
+      CLUSTER_ID: "v6lmzBSGRyOY2qdSlwKdOg"
+
+      # Each kafka broker or each kafka server in a kafka cluster must have a unique KAFKA_NODE_ID
+      # Each Kafka broker MUST have a unique node ID
+      # This identifies the broker inside the kafka cluster. I am assigning it 1(my choice, you can assign anything)
+      KAFKA_NODE_ID: 1
+
+      # Kafka process roles:
+      # means the same node runs both roles:
+      # - broker → handles client reads/writes (data)
+      # - controller → manages cluster metadata, cluster coordination and role of leader election
+      # Used in KRaft mode to combine roles in one container (no ZooKeeper).
+      # In ZooKeeper mode (older Kafka): KAFKA_PROCESS_ROLES property exist ही नहीं करता
+      # In Zookeeper mode Kafka nodes act as broker and cluster coodination, leader election, metadata is handled by Zookeeper
+      KAFKA_PROCESS_ROLES: broker,controller
+
+      # =========================
+      # Controller quorum
+      # =========================
+
+      # 👉 यह बताता है कौन-कौन controllers हैं और कहाँ reachable हैं
+      # Format: <nodeId>@<host>:<port>
+      # 1@kafka-1:9091 → nodeId=1, host=kafka-1, port=9091, similarly for other nodes/brokers
+      # ये मिलकर controller quorum (Raft group) बनाते हैं
+      # What it does:
+      # - Controllers आपस में communicate करते हैं
+      # - Leader election होता है (Raft)
+      # - Metadata (topics, partitions) manage होता है
+      # So, all the nodes who have defined with a role of controller will be able to talk and will be talked to via port 9091 of that container node. तुम कोई भी free port use कर सकते हो (e.g., 9093, 19091), BUT same port: listeners में defined होना चाहिए and सभी nodes में consistent होना चाहिए. This specific port number will be used specifically for controller communication in KRaft mode.
+      # No port conflict here as each kafka broker container(i.e., kafka-1, kafka-2, kafka-3) will have it's own network, and thus it's own set of ports.
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9091,2@kafka-2:9091,3@kafka-3:9091
+
+      # =========================
+      # Kafka listeners
+      # =========================
+
+      # In Apache Kafka, this defines multiple network endpoints (listeners) on which a broker listens.
+      # “Kafka broker is listening on different ports for different types of traffic”
+      # PLAINTEXT: For internal Broker to Broker communication in Kafka cluster. This is also used by internal clients inside docker network. So, we defined it to be at port 9090 for each kafka service/broker. 
+      # CONTROLLER: For Controller quorum communication (KRaft). Primarily used for Metadata sync, leader election. So, each container runing kafka broker will talk to other kafka broker container on port 9091 as we defined for Controller operations.
+      # EXTERNAL: External clients (your laptop, apps outside Docker), basically Public access e.g., Producer API service or Consumer API service externally will reach out to this specific kafka broker container at port 9092. 
+      # NOTE, here PLAINTEXT://:9090 is fine for all the broker containers as each container has it's own network and ports, thus port conflict won't happen. You can give different ports e.g., PLAINTEXT://:9090 for this broker container, PLAINTEXT://:4000 for 2nd broker container and PLAINTEXT://:6000 for 3rd broker container no problem.
+      # Same reason goes to CONTROLLER://:9091, no port conflict each broker container will communicate on port 9091 of their container's port, easy. 
+      # EXTERNAL ports different for each broker container (9092-this container, 9094 for kafka-2 container defined below, 9096 for kafka-3 container defined below)
+      # All have different ports for EXTERNAL because: Because these are exposed to host machine.
+      # If all used 9092: ❌ Port conflict on your laptop
+      # Here EXTERNAL://:9092 here 9092 is because this container is running on port 9092 on our local machine as we configured above.
+      KAFKA_LISTENERS: PLAINTEXT://:9090,CONTROLLER://:9091,EXTERNAL://:9092
+
+      # ADVERTISED_LISTENERS tell clients HOW to reach Kafka broker.
+      # This configuration property is used to specify addresses that clients should use to connect to kafka brokers.
+      # PLAINTEXT://kafka-1:9090: For broker-broker communication. Internal Docker containers use this service's name which is kafka-1 as hostname. The same will be treated as the container name of this service.
+      # EXTERNAL://${HOSTNAME:-localhost}:9092 : For external clients to connect using external listener. External clients use localhost (Windows). Here this syntax is used to get HOSTNAME from environment variable and if it is not set, use localhost as hostname.
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9090, EXTERNAL://${HOSTNAME:-localhost}:9092
+
+      # Specifies custom name for contoller listener
+      # 👉 क्योंकि तुम्हारे पास multiple listeners हैं: PLAINTEXT(data), EXTERNAL (clients), CONTROLLER (metadata/leader election) isliye 👉 Kafka को clearly बताना पड़ता है: “Controller काम किस channel पर होगा?”
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # 👉 यह mapping बताती है: हर listener (name) किस security protocol का use करेगा
+      # CONTROLLER:PLAINTEXT => 👉 Controller communication बिना encryption
+      # PLAINTEXT:PLAINTEXT => 👉 Internal broker communication बिना encryption
+      # EXTERNAL:PLAINTEXT => 👉 External clients भी बिना encryption connect करेंगे
+      # Why Needed? -> 👉 क्योंकि तुमने custom listener names define किए हैं: PLAINTEXT:// , CONTROLLER:// and EXTERNAL:// issliye Kafka को बताना पड़ता है: “इन names के पीछे actual protocol क्या है?”
+      # Other security Protocols: SSL
+      # Best for Dev: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      # Minimum in prod: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:SSL
+      # Ideal in prod: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:SSL,PLAINTEXT:SSL,EXTERNAL:SSL
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+
+      # This listener is used for inter-broker communication
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      # Directory inside container where Kafka stores logs & data
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+
+    # =========================
+    # Volumes (Data Persistence)
+    # =========================
+    # Maps Kafka data from container → local machine
+    # So data is NOT lost if container is deleted.
+    # 👉 यह bind mount है -> 👉 Local machine का folder → container के अंदर mount किया जाता है
+    # Left side (Host / Local machine). Relative path (docker-compose file के relative).
+    # Right side (Container). 👉 Container के अंदर path. 👉 Kafka यहीं data store करता है
+    # 🔥 What actually happens
+    # - 👉 Kafka writes data to: /var/lib/kafka/data
+    # - 👉 Docker maps it to: ./volumes/kafka-1-data
+    # - 👉 Result: Data persists even if container restarts ✔️
+    # - Logs/partitions survive ✔️
+    # 🧠 Is location fixed?
+    # - LEFT (Host path) → NOT fixed. 👉 तुम decide करते हो
+    # - RIGHT (Container path) → Usually FIXED. 👉 Depends on image (Kafka image). 👉 अगर गलत path दिया: ❌ Kafka data persist नहीं होगा ❌ या Kafka start ही fail हो सकता है
+    volumes:
+      - kafka-1-data:/var/lib/kafka/data
+
+    # Attach this container to custom Docker network
+    networks:
+      - kafka-net
+
+  # =========================
+  # Kafka Broker 2
+  # =========================
+  kafka-2:
+    image: confluentinc/cp-kafka:latest
+    container_name: kafka-2
+
+    # Different external port to avoid conflict
+    ports:
+      - "9094:9094"
+
+    environment:
+      CLUSTER_ID: "v6lmzBSGRyOY2qdSlwKdOg"
+      KAFKA_NODE_ID: 2
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9091,2@kafka-2:9091,3@kafka-3:9091
+      # Here EXTERNAL://:9094 here 9094 is because this container is running on port 9094 on our local machine as we configured above.
+      KAFKA_LISTENERS: PLAINTEXT://:9090,CONTROLLER://:9091,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9090, EXTERNAL://${HOSTNAME:-localhost}:9094
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+
+    volumes:
+      - kafka-2-data:/var/lib/kafka/data
+
+    networks:
+      - kafka-net
+
+  # =========================
+  # Kafka Broker 3
+  # =========================
+  kafka-3:
+    image: confluentinc/cp-kafka:latest
+    container_name: kafka-3
+
+    # Again a unique external port
+    ports:
+      - "9096:9096"
+
+    environment:
+      CLUSTER_ID: "v6lmzBSGRyOY2qdSlwKdOg"
+      KAFKA_NODE_ID: 3
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9091,2@kafka-2:9091,3@kafka-3:9091
+      # Here EXTERNAL://:9096 here 9096 is because this container is running on port 9096 on our local machine as we configured above.
+      KAFKA_LISTENERS: PLAINTEXT://:9090,CONTROLLER://:9091,EXTERNAL://:9096
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9090, EXTERNAL://${HOSTNAME:-localhost}:9096
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+
+    volumes:
+      - kafka-3-data:/var/lib/kafka/data
+
+    networks:
+      - kafka-net
+
+# =========================
+# Docker Network
+# =========================
+# Custom bridge network
+# Allows all Kafka brokers to talk to each other using service names
+volumes:
+  kafka-1-data:
+  kafka-2-data:
+  kafka-3-data:
+networks:
+  kafka-net:
+    driver: bridge
+
+# Run this docker-compose file using: docker-compose --env-file myEnv.env up -d
